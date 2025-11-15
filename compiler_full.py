@@ -1,8 +1,17 @@
-# compiler_full.py
-
 import sys
 import ply.lex as lex
 import ply.yacc as yacc
+
+# ---------------------------------------------------
+# UTILIDAD DE IMPRESIÓN BONITA
+# ---------------------------------------------------
+def print_section(title):
+    print("\n" + "=" * 60)
+    print(title.center(60))
+    print("=" * 60 + "\n")
+
+def print_subtitle(title):
+    print(f"\n--- {title} ---\n")
 
 # ---------------------------
 # LÉXICO
@@ -28,13 +37,13 @@ reserved = {
     'print':'PRINT'
 }
 
-# Operadores relacionales multicarácter primero
+# Operadores relacionales multicarácter
 t_EQ    = r'=='
 t_NE    = r'!='
 t_LE    = r'<='
 t_GE    = r'>='
 
-# Operadores / símbolos simples
+# Operadores simples
 t_ASSIGN = r'='
 t_LT     = r'<'
 t_GT     = r'>'
@@ -76,27 +85,25 @@ def t_newline(t):
     t.lexer.lineno += t.value.count("\n")
 
 def t_error(t):
-    # Mensaje de error léxico en español
     print(f"[Error léxico] Línea {t.lineno}: Carácter ilegal '{t.value[0]}'")
     t.lexer.skip(1)
 
-# Construir lexer global
 lexer = lex.lex()
 
 # ---------------------------
-# SEMÁNTICA / TIPOS / TABLA
+# SEMÁNTICA / TABLA DE SÍMBOLOS
 # ---------------------------
 TYPE_INT = 'int'
 TYPE_FLOAT = 'float'
 TYPE_ERROR = 'error'
 
-symbol_table = {}  # name -> {'type':..., 'line':...}
+symbol_table = {}
 semantic_errors = []
 
 def declare(name, typ, lineno):
     if name in symbol_table:
         prev = symbol_table[name]['line']
-        semantic_errors.append((lineno, f"Redeclaración de la variable '{name}' (declarada previamente en la línea {prev})"))
+        semantic_errors.append((lineno, f"Redeclaración de la variable '{name}' (línea previa {prev})"))
         return False
     symbol_table[name] = {'type': typ, 'line': lineno}
     return True
@@ -108,20 +115,19 @@ def get_type(name):
     return symbol_table[name]['type'] if name in symbol_table else TYPE_ERROR
 
 def result_type(t1, t2):
-    if TYPE_ERROR in (t1,t2): return TYPE_ERROR
-    if TYPE_FLOAT in (t1,t2): return TYPE_FLOAT
+    if TYPE_ERROR in (t1, t2): return TYPE_ERROR
+    if TYPE_FLOAT in (t1, t2): return TYPE_FLOAT
     return TYPE_INT
 
 def compatible(dest, src):
     if dest == TYPE_ERROR or src == TYPE_ERROR: return False
     if dest == src: return True
-    if dest == TYPE_FLOAT and src == TYPE_INT: return True  # promotion int->float
-    return False
+    return dest == TYPE_FLOAT and src == TYPE_INT
 
 # ---------------------------
-# CÓDIGO INTERMEDIO (TRES DIRECCIONES)
+# CÓDIGO INTERMEDIO (TAC)
 # ---------------------------
-tac = []  # list of instruction strings
+tac = []
 temp_count = 0
 label_count = 0
 
@@ -139,7 +145,7 @@ def emit(instr):
     tac.append(instr)
 
 # ---------------------------
-# SINTAXIS (GRAMÁTICA) y GENERACIÓN
+# GRAMÁTICA (PARSER)
 # ---------------------------
 precedence = (
     ('left','PLUS','MINUS'),
@@ -171,11 +177,10 @@ def p_stmt_decl_noinit(p):
 def p_stmt_decl_init(p):
     "stmt : type ID ASSIGN expression SEMI"
     typ = p[1]; name = p[2]; lineno = p.lineno(2)
-    declared = declare(name, typ, lineno)
+    declare(name, typ, lineno)
     expr_type, expr_place = p[4]
     if not compatible(typ, expr_type):
-        semantic_errors.append((lineno, f"Error de tipo: no se puede asignar una expresión de tipo {expr_type} a la variable '{name}' de tipo {typ}"))
-    # emitir asignación (si la declaración falló por redeclaración, igual emitimos para continuar)
+        semantic_errors.append((lineno, f"Error de tipo: no se puede asignar {expr_type} a {typ}"))
     emit(f"{name} = {expr_place}")
     p[0] = ('decl_init', typ, name, p[4])
 
@@ -183,12 +188,14 @@ def p_stmt_assign(p):
     "stmt : ID ASSIGN expression SEMI"
     name = p[1]; lineno = p.lineno(1)
     expr_type, expr_place = p[3]
+
     if not exists(name):
         semantic_errors.append((lineno, f"Variable no declarada '{name}'"))
     else:
         dest_type = get_type(name)
         if not compatible(dest_type, expr_type):
-            semantic_errors.append((lineno, f"Error de tipo: no se puede asignar una expresión de tipo {expr_type} a la variable '{name}' de tipo {dest_type}"))
+            semantic_errors.append((lineno, f"Error de tipo: {expr_type} no asignable a {dest_type}"))
+
     emit(f"{name} = {expr_place}")
     p[0] = ('assign', name, p[3])
 
@@ -200,12 +207,10 @@ def p_stmt_print(p):
 
 def p_stmt_if_noelse(p):
     "stmt : IF LPAREN expression RPAREN stmt"
-    # expr, stmt_if
     p[0] = ('if', p[3], p[5])
 
 def p_stmt_if(p):
     "stmt : IF LPAREN expression RPAREN stmt ELSE stmt"
-    # expression, stmt_if, stmt_else
     p[0] = ('ifelse', p[3], p[5], p[7])
 
 def p_stmt_while(p):
@@ -215,12 +220,11 @@ def p_stmt_while(p):
     emit(f"label {start}")
     expr_type, expr_place = p[3]
     emit(f"ifFalse {expr_place} goto {end}")
-    # body (p[5]) already emitted by parsing the stmt subtree
     emit(f"goto {start}")
     emit(f"label {end}")
     p[0] = ('while', p[3], p[5])
 
-# types
+# tipos
 def p_type_int(p):
     "type : INT_KW"
     p[0] = TYPE_INT
@@ -229,16 +233,29 @@ def p_type_float(p):
     "type : FLOAT_KW"
     p[0] = TYPE_FLOAT
 
-# expressions aritméticas
+# expresiones
 def p_expression_binop(p):
     """expression : expression PLUS term
                   | expression MINUS term"""
     t1_type, t1_place = p[1]
     t2_type, t2_place = p[3]
-    res_type = result_type(t1_type, t2_type)
+    res = result_type(t1_type, t2_type)
     tmp = new_temp()
     emit(f"{tmp} = {t1_place} {p[2]} {t2_place}")
-    p[0] = (res_type, tmp)
+    p[0] = (res, tmp)
+
+def p_expression_relop(p):
+    """expression : expression LT expression
+                  | expression GT expression
+                  | expression LE expression
+                  | expression GE expression
+                  | expression EQ expression
+                  | expression NE expression"""
+    t1_type, t1_place = p[1]
+    t2_type, t2_place = p[3]
+    tmp = new_temp()
+    emit(f"{tmp} = {t1_place} {p[2]} {t2_place}")
+    p[0] = (TYPE_INT, tmp)
 
 def p_expression_term(p):
     "expression : term"
@@ -249,32 +266,15 @@ def p_term_binop(p):
             | term DIV factor"""
     t1_type, t1_place = p[1]
     t2_type, t2_place = p[3]
-    res_type = result_type(t1_type, t2_type)
+    res = result_type(t1_type, t2_type)
     tmp = new_temp()
     emit(f"{tmp} = {t1_place} {p[2]} {t2_place}")
-    p[0] = (res_type, tmp)
+    p[0] = (res, tmp)
 
 def p_term_factor(p):
     "term : factor"
     p[0] = p[1]
 
-# comparaciones / relacionales -> devuelven int (boolean)
-def p_expression_relop(p):
-    """expression : expression LT expression
-                  | expression GT expression
-                  | expression LE expression
-                  | expression GE expression
-                  | expression EQ expression
-                  | expression NE expression"""
-    t1_type, t1_place = p[1]
-    t2_type, t2_place = p[3]
-    # resultado booleano como int
-    res_type = TYPE_INT
-    tmp = new_temp()
-    emit(f"{tmp} = {t1_place} {p[2]} {t2_place}")
-    p[0] = (res_type, tmp)
-
-# factores: literales, identificadores, paréntesis
 def p_factor_num_int(p):
     "factor : NUM_INT"
     p[0] = (TYPE_INT, str(p[1]))
@@ -298,40 +298,30 @@ def p_factor_paren(p):
 
 def p_error(p):
     if p:
-        # p.value puede ser token o lexeme; imprimimos valor legible
-        val = p.value if hasattr(p, 'value') else p
-        lineno = p.lineno if hasattr(p, 'lineno') else '?'
-        print(f"[Error sintáctico] Línea {lineno}: Token inesperado '{val}'")
+        print(f"[Error sintáctico] Línea {p.lineno}: Token inesperado '{p.value}'")
     else:
         print("[Error sintáctico] Fin de entrada inesperado")
 
-# Construir parser sin mensajes en inglés y sin archivo parsetab
 parser = yacc.yacc(debug=False, write_tables=False)
 
-# ---------------------------
-# MAIN / IO
-# ---------------------------
+# ---------------------------------------------------
+# FUNCIONALIDAD PRINCIPAL
+# ---------------------------------------------------
 def analyze_file(path):
     with open(path, 'r', encoding='utf-8') as f:
         data = f.read()
 
-    print("=== ENTRADA ===")
+    print_section("ENTRADA DEL PROGRAMA")
     print(data.rstrip())
-    print("=============\n")
 
-    # tokens listing
-    print("Tokens (análisis léxico):")
-    temp_lex = lex.lex()  # nueva instancia para listar sin consumir el lexer global
+    print_section("ANÁLISIS LÉXICO")
+    temp_lex = lex.lex()
     temp_lex.input(data)
-    try:
-        for tok in temp_lex:
-            print(f"  Línea {tok.lineno}, tipo={tok.type}, valor={tok.value}")
-    except Exception:
-        # si el lexer interno arroja error, t_error ya lo impresó en español
-        pass
-    print("")
 
-    # reset globals
+    for tok in temp_lex:
+        print(f"Línea {tok.lineno:02d} | {tok.type:<10} | {tok.value}")
+    print("\n✔ Tokenizado exitosamente.\n")
+
     global symbol_table, semantic_errors, tac, temp_count, label_count
     symbol_table = {}
     semantic_errors = []
@@ -339,33 +329,35 @@ def analyze_file(path):
     temp_count = 0
     label_count = 0
 
-    # parse and generate (usamos lexer global construido antes)
+    print_section("ANÁLISIS SINTÁCTICO / SEMÁNTICO")
     lexer.input(data)
     lexer.lineno = 1
     parser.parse(data, lexer=lexer)
+    print("✔ Análisis sintáctico completado.\n")
 
-    # report semantic errors (en español)
+    print_section("RESULTADO DEL ANÁLISIS SEMÁNTICO")
     if semantic_errors:
-        print("\nErrores semánticos / de tipo:")
+        print("Se detectaron errores semánticos:")
         for ln, msg in semantic_errors:
             print(f"  Línea {ln}: {msg}")
     else:
-        print("\nNo se detectaron errores semánticos.")
+        print("✔ No se detectaron errores semánticos.")
 
-    # show symbol table (en español)
-    print("\nTabla de símbolos:")
+    print_section("TABLA DE SÍMBOLOS")
     if symbol_table:
         for name, info in symbol_table.items():
-            print(f"  {name} : {info['type']}   (declarada en la línea {info['line']})")
+            print(f"{name:<10} | Tipo: {info['type']:<6} | Declarada en línea: {info['line']}")
     else:
-        print("  (vacía)")
+        print("(vacía)")
 
-    # write TAC to file
+    print_section("CÓDIGO INTERMEDIO (TAC)")
     out_tac = "salida.tac"
     with open(out_tac, 'w', encoding='utf-8') as fout:
-        for i, instr in enumerate(tac, start=1):
-            fout.write(f"{i:03}: {instr}\n")
-    print(f"\nCódigo intermedio (tres direcciones) escrito en: {out_tac}")
+        for i, instr in enumerate(tac, 1):
+            fout.write(f"{i:03d}: {instr}\n")
+            print(f"{i:03d}: {instr}")
+
+    print(f"\n✔ Código intermedio escrito en '{out_tac}'.")
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
